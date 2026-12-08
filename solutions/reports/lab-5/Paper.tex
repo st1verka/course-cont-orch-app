@@ -1,0 +1,383 @@
+\reportelement{Введение}
+Цель работы --- перенести персонального ассистента из Docker Compose в локальный кластер Kubernetes, проверить связь FastAPI с PostgreSQL и Redis и выяснить, сохраняются ли записи при замене пода базы данных.
+
+\begin{table}[H]
+\caption{Персональные параметры}
+\begin{tabularx}{\textwidth}{|p{60mm}|X|}
+\hline
+Параметр & Значение \\\hline
+Студент & Ивановский Роман Евгеньевич \\\hline
+Группа и ИСУ & К3320, 466021 \\\hline
+Префикс & ivanovsky \\\hline
+Учебный ключ & secret + 21 + ivanovsky (в Secret) \\\hline
+База и пользователь & ivanovsky21, user\_21 \\\hline
+Владелец приложения & Ивановский Роман \\\hline
+Порты & FastAPI 5451, NodePort 30451 \\\hline
+\end{tabularx}
+\end{table}
+
+Работу выполнил на macOS с процессором ARM64. Ветку \texttt{lab-5} создал от \texttt{lab-4}. В пространстве имён \texttt{default} развернул по одной реплике каждого компонента. Для связи между ними использовал имена сервисов, которые сохраняются при замене подов.
+
+\noindent Репозиторий проекта\par
+\noindent\url{https://github.com/st1verka/course-cont-orch-app/tree/lab-5}
+\reportelement{Подготовка кластера и образа}
+В Minikube выделил четыре ядра и 4096 МиБ памяти. Узел перешёл в состояние Ready. После первой сборки добавил в API имя пода, время и проверку Redis. Обновлённый образ загрузил с тегом lab5-v2, который указан в Deployment.
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+minikube start --driver=docker --cpus=4 --memory=4096
+docker build -t ivanovsky-assistant:lab5-v2 -f Dockerfile.optimized .
+minikube image load ivanovsky-assistant:lab5-v2
+\end{verbatim}\endgroup
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.27\textheight,keepaspectratio]{images/01-cluster.png}\caption{Узел Minikube и системные поды}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.26\textheight,keepaspectratio]{images/02-image.png}\caption{Первая сборка образа для ARM64 и загрузка в кластер}\end{figure}
+\reportelement{Развёртывание PostgreSQL и Redis}
+Для PostgreSQL 15 создал запрос на том размером 1 ГиБ. Стратегия Recreate останавливает прежнюю реплику перед запуском новой. Для Redis использовал образ redis:7-alpine. Сервисы ClusterIP принимают запросы внутри кластера на портах 5432 и 6379.
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+kubectl apply -f k8s/postgres-pvc.yaml
+kubectl apply -f k8s/postgres-deployment.yaml -f k8s/postgres-service.yaml
+kubectl apply -f k8s/redis-deployment.yaml -f k8s/redis-service.yaml
+\end{verbatim}\endgroup
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.27\textheight,keepaspectratio]{images/03-infrastructure.png}\caption{Запуск двух подов без перезапусков}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.27\textheight,keepaspectratio]{images/04-storage-services.png}\caption{Сервисы и привязка PVC к тому класса standard}\end{figure}
+\reportelement{Подключение приложения}
+Проверил соединение с базой через pg\_isready и выполнил SQL-запрос. Redis ответил PONG и вернул записанную строку. Затем создал ConfigMap, Deployment и Service типа NodePort. Сервис направляет трафик с порта узла 30451 на порт 5451 контейнера.
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+kubectl apply -f k8s/app-configmap.yaml
+kubectl apply -f k8s/app-deployment.yaml -f k8s/app-service.yaml
+kubectl get all
+\end{verbatim}\endgroup
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.2\textheight,keepaspectratio]{images/05-db-redis-check.png}\caption{Проверка базы ivanovsky21 и чтение значения из Redis}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.36\textheight,keepaspectratio]{images/06-application.png}\caption{Три работающих пода и сервис приложения}\end{figure}
+\reportelement{Конфигурация и состояние API}
+Имя владельца и адрес Redis передал через ConfigMap. Пароль и ключ приложение получает из Secret. При первой проверке запрос ушёл на недоступный локальный порт 51842. Настроил проброс на 5451 и сравнил поле hostname с именем пода. Оба запроса вернули HTTP 200.
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+kubectl port-forward service/ivanovsky-assistant 5451:5451
+curl http://127.0.0.1:5451/health
+\end{verbatim}\endgroup
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.26\textheight,keepaspectratio]{images/07-config-secret.png}\caption{Параметры окружения и имена ключей Secret}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.35\textheight,keepaspectratio]{images/08-health.png}\caption{Ответы FastAPI и журнал запросов}\end{figure}
+\reportelement{Кэширование погоды}
+Дважды подряд запросил погоду в Лондоне. В первом ответе источник данных обозначен как api. Приложение записало результат в Redis на 120 секунд. При повторном запросе источник изменился на cache. Температура, влажность и скорость ветра совпали. В статистике появилась одна запись для London.
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+APP_URL=http://127.0.0.1:5451
+curl "$APP_URL/weather/London"
+curl "$APP_URL/weather/London"
+curl "$APP_URL/cache/stats"
+\end{verbatim}\endgroup
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.55\textheight,keepaspectratio]{images/09-weather-cache.png}\caption{Два запроса погоды и статистика кэша}\end{figure}
+\reportelement{Запись заметок в PostgreSQL}
+Через POST /notes создал две заметки. Запрос GET /notes вернул обе строки. Сверил их с содержимым таблицы notes. Значения note\_id в ответах API равны 0 и 1, а в таблице номера начинаются с 1. В коде предыдущей работы обработчик вычитает единицу из идентификатора, полученного от PostgreSQL.
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+curl -H 'Content-Type: application/json' \
+  -d '{"text":"Kubernetes Lab 5 - Ivanovsky"}' "$APP_URL/notes"
+curl "$APP_URL/notes"
+kubectl exec deployment/ivanovsky-postgres -- \
+  psql -U user_21 -d ivanovsky21 -c "SELECT * FROM notes ORDER BY id;"
+\end{verbatim}\endgroup
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.54\textheight,keepaspectratio]{images/10-notes.png}\caption{Сопоставление ответов API со строками таблицы notes}\end{figure}
+\reportelement{Сохранность данных}
+Перезапустил PostgreSQL. Имя старого пода оканчивалось на x456n, нового --- на vdmp5. В обоих случаях PVC указывал на один и тот же том в состоянии Bound. После завершения запуска повторно запросил заметки без новой записи. Обе строки сохранились.
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+kubectl get pods,pvc
+kubectl rollout restart deployment/ivanovsky-postgres
+kubectl rollout status deployment/ivanovsky-postgres
+kubectl get pods,pvc
+curl "$APP_URL/notes"
+\end{verbatim}\endgroup
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.5\textheight,keepaspectratio]{images/11-persistence.png}\caption{Смена пода PostgreSQL и чтение прежних заметок}\end{figure}
+\reportelement{Пробы работоспособности}
+Обе пробы обращаются к /health на порту 5451. Обработчик выполняет SELECT 1 в PostgreSQL и PING в Redis. При недоступности зависимости он возвращает HTTP 503.
+
+Проверка readiness начинается через 5 секунд и повторяется каждые 10 секунд. После трёх последовательных ошибок под перестаёт принимать обычный трафик сервиса. Когда проверка снова проходит, под возвращается в число готовых.
+
+Проверка liveness начинается через 15 секунд и повторяется каждые 20 секунд. После трёх ошибок kubelet перезапускает контейнер. В этой работе обе пробы используют общий путь по заданию. При длительном сбое базы это может вызвать лишние перезапуски FastAPI. Для отдельной проверки процесса можно выделить маршрут без обращения к базе и кэшу.
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+kubectl apply -f k8s/app-deployment.yaml
+kubectl rollout status deployment/ivanovsky-assistant
+kubectl describe pod -l app=ivanovsky-assistant
+\end{verbatim}\endgroup
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.31\textheight,keepaspectratio]{images/12-probes.png}\caption{Параметры обеих проб и состояние Ready}\end{figure}
+\reportelement{Маршрутизация через Ingress}
+Включил дополнение ingress в Minikube. Для хоста ivanovsky.local задал путь / с типом Prefix. Пробросил порт контроллера на 8085. Параметр --resolve направил запрос на локальный адрес с сохранением имени хоста. Контроллер передал его сервису ассистента.
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+minikube addons enable ingress
+kubectl apply -f k8s/app-ingress.yaml
+kubectl port-forward -n ingress-nginx svc/ingress-nginx-controller 8085:80
+curl --resolve ivanovsky.local:8085:127.0.0.1 http://ivanovsky.local:8085/health
+\end{verbatim}\endgroup
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.25\textheight,keepaspectratio]{images/13-ingress.png}\caption{Правило маршрутизации и адрес сервиса}\end{figure}
+\begin{figure}[H]\centering\includegraphics[width=\linewidth,height=0.29\textheight,keepaspectratio]{images/14-ingress-test.png}\caption{Ответы приложения через контроллер NGINX}\end{figure}
+\reportelement{Заключение}
+В локальном кластере запустил FastAPI, PostgreSQL и Redis. Имя пода в ответе API совпало с выводом kubectl, а запрос к /health подтвердил доступность обеих зависимостей. При повторном запросе погоды приложение получило результат из кэша.
+
+После замены пода PostgreSQL сохранились обе заметки. Этот опыт проверяет повторное подключение существующего тома. Удаление PVC и восстановление из резервной копии в эксперимент не входили.
+
+После обновления Deployment под приложения получил статус Ready. Через Ingress с именем ivanovsky.local удалось получить приветствие и состояние зависимостей.
+
+\bigskip
+\noindent\textbf{Использованные материалы}\par
+\begin{enumerate}
+\item \href{https://github.com/itmo-faculty-applied-informatics/course-cont-orch-app/blob/main/labs/05-kubernetes.md}{Методические указания к лабораторной работе № 5.}
+\item \href{https://github.com/st1verka/course-cont-orch-app/tree/lab-4/solutions/assist-py}{Исходный проект FastAPI из лабораторной работы № 4.}
+\item \href{https://minikube.sigs.k8s.io/docs/start/}{Minikube. Установка и запуск локального кластера.}
+\end{enumerate}
+\startreportappendices
+\reportappendix{Манифесты Kubernetes}
+\noindent\textbf{postgres-pvc.yaml}\par
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ivanovsky-postgres-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+\end{verbatim}\endgroup
+\noindent\textbf{postgres-service.yaml}\par
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+apiVersion: v1
+kind: Service
+metadata:
+  name: ivanovsky-postgres
+spec:
+  type: ClusterIP
+  selector:
+    app: ivanovsky-postgres
+  ports:
+    - port: 5432
+      targetPort: 5432
+      protocol: TCP
+\end{verbatim}\endgroup
+\noindent\textbf{redis-service.yaml}\par
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+apiVersion: v1
+kind: Service
+metadata:
+  name: ivanovsky-redis
+spec:
+  type: ClusterIP
+  selector:
+    app: ivanovsky-redis
+  ports:
+    - port: 6379
+      targetPort: 6379
+      protocol: TCP
+\end{verbatim}\endgroup
+\clearpage
+\noindent\textbf{postgres-deployment.yaml}\par
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ivanovsky-postgres
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ivanovsky-postgres
+  template:
+    metadata:
+      labels:
+        app: ivanovsky-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:15
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: "user_21"
+            - name: POSTGRES_DB
+              value: "ivanovsky21"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ivanovsky-secret
+                  key: POSTGRES_PASSWORD
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command:
+                - pg_isready
+                - -U
+                - user_21
+                - -d
+                - ivanovsky21
+            initialDelaySeconds: 5
+            periodSeconds: 5
+      volumes:
+        - name: postgres-data
+          persistentVolumeClaim:
+            claimName: ivanovsky-postgres-pvc
+\end{verbatim}\endgroup
+\clearpage
+\noindent\textbf{redis-deployment.yaml}\par
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ivanovsky-redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ivanovsky-redis
+  template:
+    metadata:
+      labels:
+        app: ivanovsky-redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            exec:
+              command:
+                - redis-cli
+                - ping
+            initialDelaySeconds: 5
+            periodSeconds: 5
+\end{verbatim}\endgroup
+\noindent\textbf{app-configmap.yaml}\par
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ivanovsky-config
+data:
+  APP_OWNER: "Ивановский Роман"
+  PORT: "5451"
+  REDIS_URL: "redis://ivanovsky-redis:6379/0"
+  CACHE_TTL: "120"
+  POSTGRES_USER: "user_21"
+  POSTGRES_DB: "ivanovsky21"
+  POSTGRES_HOST: "ivanovsky-postgres"
+\end{verbatim}\endgroup
+\noindent\textbf{app-secret.example.yaml}\par
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ivanovsky-secret
+type: Opaque
+stringData:
+  APP_SECRET: "replace-me"
+  POSTGRES_PASSWORD: "replace-me"
+\end{verbatim}\endgroup
+\clearpage
+\noindent\textbf{app-deployment.yaml}\par
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ivanovsky-assistant
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ivanovsky-assistant
+  template:
+    metadata:
+      labels:
+        app: ivanovsky-assistant
+    spec:
+      containers:
+        - name: assistant
+          image: ivanovsky-assistant:lab5-v2
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5451
+          envFrom:
+            - configMapRef:
+                name: ivanovsky-config
+            - secretRef:
+                name: ivanovsky-secret
+          env:
+            - name: DATABASE_URL
+              value: "postgresql://$(POSTGRES_USER):\
+                      $(POSTGRES_PASSWORD)@$(POSTGRES_HOST):5432/\
+                      $(POSTGRES_DB)"
+
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 5451
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 5451
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+\end{verbatim}\endgroup
+\clearpage
+\noindent\textbf{app-service.yaml}\par
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+apiVersion: v1
+kind: Service
+metadata:
+  name: ivanovsky-assistant
+spec:
+  type: NodePort
+  selector:
+    app: ivanovsky-assistant
+  ports:
+    - name: http
+      protocol: TCP
+      port: 5451
+      targetPort: 5451
+      nodePort: 30451
+\end{verbatim}\endgroup
+\noindent\textbf{app-ingress.yaml}\par
+\par\begingroup\fontsize{10}{12}\selectfont\linespread{1}\selectfont
+\begin{verbatim}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ivanovsky-ingress
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: ivanovsky.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ivanovsky-assistant
+                port:
+                  number: 5451
+\end{verbatim}\endgroup

@@ -202,38 +202,105 @@ docker compose up -d --wait
 
 ## Kubernetes
 
-### Подготовка локального кластера
+Ветка `lab-5`. Все команды выполняются из `solutions/assist-py` в macOS с Docker Desktop, Minikube, kubectl и Python 3. Для проверки погоды кластеру нужен выход в интернет. [Отчёт и исходники](../reports/lab-5/).
 
-Для выполнения лабораторной работы используется Minikube
-с драйвером Docker.
+### 1. Запуск и сборка
 
-Запуск кластера:
+В этой ветке проверка `/health` требует обе зависимости. Для запуска всего приложения используйте Kubernetes или Compose с PostgreSQL и Redis. Инструкции выше для одиночного контейнера относятся к ранним версиям.
 
 ```bash
 minikube start --driver=docker --cpus=4 --memory=4096
-```
-
-Проверка состояния кластера:
-
-```bash
-minikube status
-kubectl cluster-info
-kubectl get nodes -o wide
-kubectl get pods -A
-```
-
-### Подготовка образа приложения
-
-Сборка образа на основе оптимизированного Dockerfile:
-
-```bash
-docker build -t ivanovsky-assistant:lab5 -f Dockerfile.optimized .
-```
-
-Загрузка образа в локальный кластер:
-
-```bash
-minikube image load ivanovsky-assistant:lab5
+kubectl config use-context minikube
+kubectl get nodes
+docker build -t ivanovsky-assistant:lab5-v2 -f Dockerfile.optimized .
+minikube image load ivanovsky-assistant:lab5-v2
 minikube image ls | grep ivanovsky
 ```
 
+### 2. Секреты и хранилище
+
+Для первой установки создайте локальный Secret. Команда не заменяет существующий файл. Введите учебный ключ по методичке. Пароль генерируется один раз. Для существующего тома используйте исходный пароль PostgreSQL.
+
+```bash
+python3 - <<'PY'
+import os, getpass, secrets, json
+from pathlib import Path
+p = Path("k8s/app-secret.yaml")
+if not p.exists():
+    key = getpass.getpass("APP_SECRET: ")
+    if not key:
+        raise SystemExit("Пустой ключ")
+    template = Path("k8s/app-secret.example.yaml").read_text()
+    data = template.replace('"replace-me"', json.dumps(key), 1)
+    data = data.replace('POSTGRES_PASSWORD: "replace-me"', 'POSTGRES_PASSWORD: "' + secrets.token_hex(16) + '"')
+    with os.fdopen(os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
+        f.write(data)
+PY
+git check-ignore k8s/app-secret.yaml
+kubectl apply -f k8s/app-secret.yaml
+kubectl apply -f k8s/postgres-pvc.yaml
+kubectl apply -f k8s/postgres-service.yaml -f k8s/redis-service.yaml
+kubectl apply -f k8s/postgres-deployment.yaml -f k8s/redis-deployment.yaml
+kubectl rollout status deployment/ivanovsky-postgres --timeout=180s
+kubectl rollout status deployment/ivanovsky-redis --timeout=180s
+kubectl get pvc
+```
+
+Убедитесь, что PVC получил статус `Bound`. Не применяйте весь каталог через `kubectl apply -f k8s/`. Шаблон Secret содержит заглушки и имеет то же имя ресурса.
+
+### 3. FastAPI
+
+```bash
+kubectl apply -f k8s/app-configmap.yaml -f k8s/app-service.yaml
+kubectl apply -f k8s/app-deployment.yaml
+kubectl rollout status deployment/ivanovsky-assistant --timeout=180s
+kubectl get all
+kubectl logs deployment/ivanovsky-assistant --tail=10
+kubectl describe pod -l app=ivanovsky-assistant | grep -E 'Liveness:|Readiness:|Ready +True'
+kubectl port-forward service/ivanovsky-assistant 5451:5451
+```
+
+Оставьте проброс порта открытым. В другом терминале выполните команды ниже. После замены пода FastAPI запустите проброс повторно. Для доступа через NodePort можно также выполнить `minikube service ivanovsky-assistant --url` и использовать выданный адрес.
+
+### 4. Проверка API
+
+```bash
+APP_URL=http://127.0.0.1:5451
+kubectl get pods
+for route in / /health /weather/London /weather/London /cache/stats; do
+  curl -fsS "$APP_URL$route" | python3 -m json.tool --no-ensure-ascii
+done
+curl -fsS -H 'Content-Type: application/json' -d '{"text":"Lab 5"}' "$APP_URL/notes"
+curl -fsS "$APP_URL/notes"
+kubectl exec deployment/ivanovsky-postgres -- psql -U user_21 -d ivanovsky21 -c 'SELECT * FROM notes ORDER BY id;'
+```
+
+Сверьте `hostname` с именем пода, `database` со значением `connected`, а `redis` со значением `true`. Для нового города источник меняется с `api` на `cache`. Если запись уже есть, выберите другой город или дождитесь истечения TTL в 120 секунд. Swagger UI доступен по адресу http://127.0.0.1:5451/docs.
+
+Для проверки сохранности данных перезапустите только PostgreSQL. База кратковременно станет недоступна. После смены пода проверьте прежний том и текст заметки.
+
+```bash
+kubectl get pods,pvc
+kubectl rollout restart deployment/ivanovsky-postgres
+kubectl rollout status deployment/ivanovsky-postgres --timeout=180s
+kubectl get pods,pvc
+curl -fsS "$APP_URL/notes"
+```
+
+### 5. Ingress и остановка
+
+```bash
+minikube addons enable ingress
+kubectl rollout status -n ingress-nginx deployment/ingress-nginx-controller --timeout=300s
+kubectl apply -f k8s/app-ingress.yaml
+kubectl get ingress
+kubectl port-forward -n ingress-nginx service/ingress-nginx-controller 8085:80
+```
+
+В другом терминале направьте запрос через контроллер с нужным именем хоста.
+
+```bash
+curl -fsS --resolve ivanovsky.local:8085:127.0.0.1 http://ivanovsky.local:8085/health
+```
+
+Завершите пробросы клавишами Ctrl+C. Команда `minikube stop` остановит кластер. Для продолжения выполните `minikube start`, проверьте поды и запустите проброс заново.
