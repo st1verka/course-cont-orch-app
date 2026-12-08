@@ -1,0 +1,17 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ivanovsky-ingress
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: ivanovsky.local
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ivanovsky-assistant
+                port:
+                  number: 5451
