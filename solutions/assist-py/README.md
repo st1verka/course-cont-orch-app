@@ -199,3 +199,41 @@ docker compose -f docker-compose.yml -f docker-compose.scale.yml ps
 docker compose -f docker-compose.yml -f docker-compose.scale.yml down &&
 docker compose up -d --wait
 ```
+
+## Kubernetes
+
+### Подготовка локального кластера
+
+Для выполнения лабораторной работы используется Minikube
+с драйвером Docker.
+
+Запуск кластера:
+
+```bash
+minikube start --driver=docker --cpus=4 --memory=4096
+```
+
+Проверка состояния кластера:
+
+```bash
+minikube status
+kubectl cluster-info
+kubectl get nodes -o wide
+kubectl get pods -A
+```
+
+### Подготовка образа приложения
+
+Сборка образа на основе оптимизированного Dockerfile:
+
+```bash
+docker build -t ivanovsky-assistant:lab5 -f Dockerfile.optimized .
+```
+
+Загрузка образа в локальный кластер:
+
+```bash
+minikube image load ivanovsky-assistant:lab5
+minikube image ls | grep ivanovsky
+```
+
