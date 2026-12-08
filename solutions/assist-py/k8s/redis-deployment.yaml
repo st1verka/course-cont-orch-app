@@ -1,0 +1,26 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ivanovsky-redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ivanovsky-redis
+  template:
+    metadata:
+      labels:
+        app: ivanovsky-redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            exec:
+              command:
+                - redis-cli
+                - ping
+            initialDelaySeconds: 5
+            periodSeconds: 5
