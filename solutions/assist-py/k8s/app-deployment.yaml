@@ -1,0 +1,28 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ivanovsky-assistant
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ivanovsky-assistant
+  template:
+    metadata:
+      labels:
+        app: ivanovsky-assistant
+    spec:
+      containers:
+        - name: assistant
+          image: ivanovsky-assistant:lab5-v2
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 5451
+          envFrom:
+            - configMapRef:
+                name: ivanovsky-config
+            - secretRef:
+                name: ivanovsky-secret
+          env:
+            - name: DATABASE_URL
+              value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):5432/$(POSTGRES_DB)"

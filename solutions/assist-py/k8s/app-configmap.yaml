@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ivanovsky-config
+data:
+  APP_OWNER: "Ивановский Роман"
+  PORT: "5451"
+  REDIS_URL: "redis://ivanovsky-redis:6379/0"
+  CACHE_TTL: "120"
+  POSTGRES_USER: "user_21"
+  POSTGRES_DB: "ivanovsky21"
+  POSTGRES_HOST: "ivanovsky-postgres"

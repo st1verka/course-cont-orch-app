@@ -1,3 +1,5 @@
+import socket
+from datetime import datetime, timezone
 from contextlib import asynccontextmanager, closing
 from fastapi import FastAPI, HTTPException
 import psycopg2
@@ -60,15 +62,17 @@ async def root():
     return {
         "message": f"👋 Привет, {OWNER}!",
         "service": "personal-assistant",
+        "hostname": socket.gethostname(),
+        "server_time": datetime.now(timezone.utc).isoformat(),
         "version": "1.0",
         "endpoints": ["/me", "/notes", "/weather/{city}", "/cache/stats", "/secret/{key}"],
     }
 
 
 @app.get("/health")
-def health():
+async def health():
     if not DATABASE_URL:
-        return {"status": "healthy", "owner": OWNER}
+        raise HTTPException(503, "Database is not configured")
 
     try:
         with closing(connect()) as connection, connection.cursor() as cursor:
@@ -77,7 +81,21 @@ def health():
     except psycopg2.Error as error:
         raise HTTPException(503, "PostgreSQL is unavailable") from error
 
-    return {"status": "healthy", "owner": OWNER, "database": "connected"}
+    try:
+        redis_ok = bool(redis_client and await redis_client.ping())
+    except RedisError as error:
+        raise HTTPException(503, "Redis is unavailable") from error
+
+    if not redis_ok:
+        raise HTTPException(503, "Redis is not configured")
+
+    return {
+        "status": "healthy",
+        "owner": OWNER,
+        "hostname": socket.gethostname(),
+        "database": "connected",
+        "redis": redis_ok,
+    }
 
 
 @app.get("/me")
