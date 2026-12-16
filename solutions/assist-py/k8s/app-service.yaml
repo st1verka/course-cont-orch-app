@@ -11,4 +11,4 @@ spec:
       protocol: TCP
       port: 5451
       targetPort: 5451
-      nodePort: 30451
+      nodePort: 30021

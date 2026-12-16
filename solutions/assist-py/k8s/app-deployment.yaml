@@ -3,7 +3,12 @@ kind: Deployment
 metadata:
   name: ivanovsky-assistant
 spec:
-  replicas: 1
+  replicas: 4
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
   selector:
     matchLabels:
       app: ivanovsky-assistant
@@ -12,9 +17,16 @@ spec:
       labels:
         app: ivanovsky-assistant
     spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: ivanovsky-assistant
       containers:
         - name: assistant
-          image: ivanovsky-assistant:lab5-v2
+          image: ghcr.io/st1verka/course-cont-orch-app:sha-36a25cf
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5451
@@ -26,7 +38,6 @@ spec:
           env:
             - name: DATABASE_URL
               value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):5432/$(POSTGRES_DB)"
-
           readinessProbe:
             httpGet:
               path: /health
