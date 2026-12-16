@@ -26,7 +26,7 @@ spec:
               app: ivanovsky-assistant
       containers:
         - name: assistant
-          image: ghcr.io/st1verka/course-cont-orch-app:sha-36a25cf
+          image: ghcr.io/st1verka/course-cont-orch-app:sha-9b6c2f7
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5451
