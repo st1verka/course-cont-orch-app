@@ -1,4 +1,88 @@
-# Assistant
+[![CI · lab-6](https://github.com/st1verka/course-cont-orch-app/actions/workflows/ci.yml/badge.svg?branch=lab-6)](https://github.com/st1verka/course-cont-orch-app/actions/workflows/ci.yml?query=branch%3Alab-6)
+
+# Assistant · ЛР №6
+
+Ивановский Роман Евгеньевич · К3320 · ИСУ 466021
+
+[Отчёт в PDF](../reports/lab-6/ЛР6_Ивановский_РЕ_466021.pdf) · [Workflow](../../.github/workflows/ci.yml) · [Сборка образа](https://github.com/st1verka/course-cont-orch-app/actions/runs/49780030282) · [Коммит манифеста](https://github.com/st1verka/course-cont-orch-app/commit/3efaa86)
+
+## CI/CD и кластер
+
+Четыре реплики FastAPI обслуживают запросы через NodePort **30021** в пространстве имён `ivanovsky`. После обновления приложение отвечает версией **1.1**. PostgreSQL хранит заметки на томе `local-path` размером 1 GiB. Redis кэширует погоду на 120 секунд.
+
+```text
+MacBook Air M5 · Multipass · Ubuntu 24.04 ARM64
+  lab6-node1  192.168.3.113  ivanovsky-master  k3s server  role=db
+      │ eth1 · Wi-Fi bridge · 192.168.3.0/24
+  lab6-node2  192.168.3.114  fedchenko-worker  k3s agent   role=app
+      └── SSH через Tailscale с Windows
+
+NodePort 30021 → Service ivanovsky-assistant → FastAPI :5451 на двух узлах
+                                          ├─ PostgreSQL :5432 на master
+                                          └─ Redis :6379 на master
+```
+
+На обоих узлах приложение распределяется по метке `kubernetes.io/hostname`. При остановке агента на Worker доступной осталась одна реплика из четырёх. Она ответила на все десять проверочных запросов. Оба узла работают на одном Mac, поэтому этот опыт проверяет отказ агента, а не отказ физического хоста.
+
+### Развёртывание
+
+Команды выполняются в `solutions/assist-py`. Нужны kubectl с доступом к существующему namespace `ivanovsky`, метки узлов со схемы и StorageClass `local-path`. При первом запуске скопируйте шаблон и заполните оба поля локального Secret. При повторном запуске сохраните действующий пароль БД.
+
+```bash
+test -f k8s/app-secret.yaml || (umask 077 && cp examples/app-secret.example.yaml k8s/app-secret.yaml)
+nano k8s/app-secret.yaml
+git check-ignore k8s/app-secret.yaml
+kubectl -n ivanovsky apply -f k8s/
+kubectl -n ivanovsky rollout status deployment/ivanovsky-assistant
+kubectl -n ivanovsky get pods -o wide
+kubectl -n ivanovsky get svc,pvc
+```
+
+### Проверка
+
+```bash
+curl -fsS http://192.168.3.113:30021/health
+curl -fsS http://192.168.3.114:30021/
+curl -fsS http://192.168.3.113:30021/weather/Moscow
+curl -fsS http://192.168.3.114:30021/weather/Moscow
+curl -fsS -H 'Content-Type: application/json' -d '{"text":"ЛР6 ivanovsky"}' http://192.168.3.113:30021/notes
+curl -fsS http://192.168.3.114:30021/notes
+```
+
+При пустом кэше первый ответ содержит `source=api`, следующий в пределах TTL — `source=cache`. Для доступа по NodePort Ingress не требуется.
+
+### Сборка и обновление
+
+После push в `lab-6` или `main` GitHub Actions устанавливает зависимости и проверяет синтаксис через compileall. После успешной проверки Buildx публикует образы для linux/amd64 и linux/arm64 в GHCR. Выкатка в кластер выполняется вручную. В примере указан проверенный тег версии 1.1. Для следующей версии подставьте тег из успешного запуска CI.
+
+```bash
+TAG=sha-9b6c2f7
+kubectl -n ivanovsky set image deployment/ivanovsky-assistant assistant=ghcr.io/st1verka/course-cont-orch-app:$TAG
+kubectl -n ivanovsky rollout status deployment/ivanovsky-assistant
+curl -fsS http://192.168.3.113:30021/
+```
+
+### Откат и синхронизация с Git
+
+```bash
+kubectl -n ivanovsky rollout history deployment/ivanovsky-assistant
+kubectl -n ivanovsky rollout undo deployment/ivanovsky-assistant
+kubectl -n ivanovsky rollout status deployment/ivanovsky-assistant
+curl -fsS http://192.168.3.113:30021/
+```
+
+Откат меняет состояние Deployment. Перед следующим apply проверьте тег в [манифесте](k8s/app-deployment.yaml). Для закрепления выбранной версии измените поле image контейнера `assistant`, зафиксируйте файл отдельным коммитом и примените его. В лабораторной после отката на `sha-36a25cf` повторно применён `sha-9b6c2f7`.
+
+```bash
+kubectl -n ivanovsky apply -f k8s/
+kubectl -n ivanovsky rollout status deployment/ivanovsky-assistant
+git show HEAD:solutions/assist-py/k8s/app-deployment.yaml | grep ghcr.io
+kubectl -n ivanovsky get deploy ivanovsky-assistant -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+```
+
+## Предыдущие лабораторные работы
+
+Ниже сохранены параметры и команды ранних версий проекта. Для кластера ЛР №6 используйте раздел выше.
 
 Персональный ассистент на FastAPI для лабораторных работ по Docker и Kubernetes.
 
@@ -230,7 +314,7 @@ if not p.exists():
     key = getpass.getpass("APP_SECRET: ")
     if not key:
         raise SystemExit("Пустой ключ")
-    template = Path("k8s/app-secret.example.yaml").read_text()
+    template = Path("examples/app-secret.example.yaml").read_text()
     data = template.replace('"replace-me"', json.dumps(key), 1)
     data = data.replace('POSTGRES_PASSWORD: "replace-me"', 'POSTGRES_PASSWORD: "' + secrets.token_hex(16) + '"')
     with os.fdopen(os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:

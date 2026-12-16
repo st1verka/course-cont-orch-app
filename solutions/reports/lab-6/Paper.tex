@@ -1,0 +1,176 @@
+\newcommand{\shot}[3]{\begin{figure}[H]\centering
+\includegraphics[width=\linewidth,height=#2,keepaspectratio]{#1}
+\caption{#3}\end{figure}}
+\setlength{\intextsep}{8pt}
+\chapter{Задача и параметры эксперимента}
+Цель работы --- собрать кластер k3s из двух виртуальных машин, опубликовать образ FastAPI в GitHub Container Registry и проверить, как меняется доступность сервиса при обновлении и остановке рабочего узла.
+
+На первой ВМ я запустил сервер k3s и проверил подключение узла напарника. С этого же узла получил итоговые данные по двум пространствам имён.
+\begin{table}[H]\caption{Параметры лабораторной работы}
+\begin{tabularx}{\linewidth}{@{}lX@{}}\hline
+Студент & Ивановский Роман Евгеньевич \\
+ИСУ и группа & 466021, К3320 \\
+Напарник & Федченко Максим Владимирович, ИСУ 467857 \\
+Префикс и namespace & \texttt{ivanovsky} \\
+NodePort & $30000 + 21 = 30021$ \\
+Порт FastAPI & 5451 \\
+Учебный ключ & \texttt{secret} + \texttt{21} + \texttt{ivanovsky} \\
+База данных & \texttt{ivanovsky21} \\
+Версии приложения & 1.0 $\rightarrow$ 1.1 \\ \hline
+\end{tabularx}\end{table}
+\noindent Репозиторий и ветка работы\\
+\url{https://github.com/st1verka/course-cont-orch-app/tree/lab-6}
+
+\noindent Сборка новой версии\\
+\url{https://github.com/st1verka/course-cont-orch-app/actions/runs/49780030282}
+\chapter{Два узла k3s}
+Обе ВМ Ubuntu 24.04 ARM64 работают в Multipass на MacBook Air M5. Сеть кластера проходит через мост Wi-Fi на интерфейсе eth1. Для доступа с Windows используется отдельный туннель Tailscale. При проверке связи в обе стороны все три пакета дошли до адресата.
+
+\begin{Verbatim}[fontsize=\small,breaklines,breakanywhere]
+Mac 192.168.3.81 (en0) -- Wi-Fi 192.168.3.0/24
+  |-- 192.168.3.113  lab6-node1  ivanovsky-master  role=db
+  |-- 192.168.3.114  lab6-node2  fedchenko-worker  role=app
+                         |-- Tailscale / SSH -- Windows
+\end{Verbatim}
+\shot{figures/screen-04.png}{42mm}{Узлы Ready с разными внутренними адресами}
+\shot{figures/screen-05.png}{56mm}{Метки узлов после присоединения агента}
+\textbf{Почему PostgreSQL закреплён за узлом?} Класс \texttt{local-path} создаёт том на диске конкретной ВМ. У тома есть привязка к узлу. PVC не копирует данные на вторую машину. Метка \texttt{role=db} задаёт место первого размещения PostgreSQL, а при потере Master рабочий узел не получит доступ к этому диску.
+\chapter{Сборка и публикация образа}
+При отправке изменений в ветку \texttt{lab-6} задание test установило зависимости и проверило синтаксис Python. После него build-and-push собрало образ для amd64 и arm64 через QEMU и Buildx. Сборка для arm64 нужна обеим ВМ на Apple Silicon.
+\shot{figures/screen-07.png}{85mm}{Первая успешная сборка в GitHub Actions}
+\shot{figures/screen-09.png}{43mm}{Теги образа в containerd на учебном узле}
+Для первой выкатки использован тег \texttt{sha-36a25cf}. На узле он указывал на тот же локальный образ, что и latest. Проверка выполнена через \texttt{k3s crictl}. Полный текст workflow приведён в приложении.
+
+\noindent Первый запуск CI\\
+\url{https://github.com/st1verka/course-cont-orch-app/actions/runs/49771244840}
+\chapter{Развёртывание в пространстве ivanovsky}
+Применил манифесты из каталога \texttt{solutions/assist-py}. Шаблон Secret вынесен в examples. Рабочий файл исключён из Git. Для четырёх реплик задано распределение по имени узла с максимальным перекосом 1 при планировании. PostgreSQL и Redis используют метку \texttt{role=db}.
+
+\begin{Verbatim}[fontsize=\small,breaklines,breakanywhere]
+kubectl -n ivanovsky apply -f k8s/
+kubectl -n ivanovsky get pods -o wide
+kubectl -n ivanovsky get svc,pvc
+\end{Verbatim}
+\shot{figures/screen-13.png}{70mm}{Размещение четырёх реплик FastAPI и двух зависимостей}
+\shot{figures/screen-14.png}{57mm}{Сервис NodePort 30021 и том PostgreSQL}
+При первом запуске у каждой реплики FastAPI зафиксировано три перезапуска. К моменту проверки все четыре реплики были готовы.\chapter{Проверка приложения}
+На обоих IP порт 30021 ведёт к одному Service. В ответе на запрос к \texttt{/health} приложение вернуло имя владельца из ConfigMap \texttt{ivanovsky-config}, подтвердило соединение с PostgreSQL и доступность Redis.\shot{figures/screen-19.png}{95mm}{Значение APP\_OWNER и результат проверки здоровья}
+В серии из десяти запросов к адресу Worker поле hostname приняло четыре разных значения. Это показывает, что один адрес обслуживают несколько подов. Десять запросов не позволяют судить о равномерности распределения нагрузки.\shot{figures/screen-16.png}{55mm}{Имена подов в ответах на десять запросов}
+\clearpage\section{Общий кэш и база заметок}
+Запрос погоды для Москвы через Master вернул поле source со значением api. Повторный запрос через Worker в пределах 120 секунд вернул cache. Температура и остальные данные совпали.
+\shot{figures/screen-17.png}{103mm}{Ответы API до и после записи в Redis}
+Через Master отправил POST на /notes, затем через Worker прочитал список заметок. Текст с фамилией и номером ИСУ совпал с отправленным.\shot{figures/screen-18.png}{55mm}{Запись и чтение одной заметки через разные адреса}
+\chapter{Обновление и откат}
+Изменил приветствие в обработчике GET / и версию с 1.0 на 1.1. После успешной сборки коммита \texttt{9b6c2f7} переключил контейнер \texttt{assistant} на новый образ. Статус выкатки и ответ приложения проверил отдельно.
+
+\begin{Verbatim}[fontsize=\small,breaklines,breakanywhere]
+kubectl -n ivanovsky set image deployment/ivanovsky-assistant \
+  assistant=ghcr.io/st1verka/course-cont-orch-app:sha-9b6c2f7
+kubectl -n ivanovsky rollout status deployment/ivanovsky-assistant
+curl http://192.168.3.113:30021/
+\end{Verbatim}
+\shot{figures/screen-23.png}{114mm}{Завершение выкатки и ответ версии 1.1}
+\textbf{Зачем фиксировать версию?} Тег latest может указывать на другую сборку при следующей загрузке. Тег с SHA связывает версию с коммитом и упрощает откат. Сам тег можно переназначить. Для точной фиксации содержимого используют digest.
+\clearpage\section{Возврат к первой версии и закрепление в Git}
+
+\begin{Verbatim}[fontsize=\small,breaklines,breakanywhere]
+kubectl rollout history deployment/ivanovsky-assistant
+kubectl rollout undo deployment/ivanovsky-assistant
+kubectl rollout status deployment/ivanovsky-assistant
+\end{Verbatim}
+\shot{figures/screen-24.png}{44mm}{История ревизий и наборы реплик после обновления}
+После команды undo появилась третья ревизия. Проверка имени образа и ответа GET / подтвердила возврат к исходной версии приложения.\shot{figures/screen-27.png}{78mm}{После отката вернулись версия 1.0 и тег sha-36a25cf}
+\clearpage\section{Повторная выкатка из манифеста}\shot{figures/screen-28.png}{60mm}{Замена тега образа в app-deployment.yaml}
+В отдельном коммите \texttt{3efaa86} указал в манифесте тег \texttt{sha-9b6c2f7}. Повторно выполнил \texttt{kubectl apply -f k8s/} и сравнил image в Git с работающим Deployment. Тег относится к сборке приложения, поэтому его SHA отличается от SHA коммита манифеста. \href{https://github.com/st1verka/course-cont-orch-app/actions/runs/49782881527}{CI для коммита манифеста прошёл успешно.}\shot{figures/screen-31.png}{83mm}{Проверка совпадения образов в Git и Kubernetes}
+\chapter{Отказ рабочего узла}
+На второй ВМ остановили службу командой \texttt{sudo systemctl stop k3s-agent}. К этому моменту три реплики размещались на Worker, одна на Master. После остановки агента Worker перешёл в NotReady. В списке подов ещё отображался статус Running, но Deployment уже показывал только одну доступную реплику из четырёх.
+
+\begin{Verbatim}[fontsize=\small,breaklines,breakanywhere]
+kubectl get nodes -o wide
+kubectl -n ivanovsky get deployments
+\end{Verbatim}
+\shot{figures/screen-33.png}{84mm}{Рабочий узел NotReady и одна доступная реплика}
+\clearpage\section{Доступность сервиса при отказе}\shot{figures/screen-32.png}{70mm}{Распределение реплик перед остановкой агента}
+Сервис продолжал отвечать через Master. Все десять запросов обработал один под. PostgreSQL и Redis оставались доступны на этом же узле.
+\begin{Verbatim}[fontsize=\small,breaklines,breakanywhere]
+curl http://192.168.3.113:30021/health
+\end{Verbatim}
+\shot{figures/screen-35.png}{81mm}{Проверка здоровья и ответы оставшейся реплики}
+\clearpage\section{Восстановление и итоговая проверка}
+После команды \texttt{sudo systemctl start k3s-agent} оба узла снова перешли в Ready. Итоговую проверку выполнили на Master. На снимке видны учётная запись, время, внутренние адреса, поды, сервисы и тег образа.
+\shot{figures/screen-38.png}{130mm}{Итоговый вывод для ivanovsky, NodePort 30021}
+\textbf{Вывод.} Приложение версии 1.1 работает на двух узлах. При остановке агента число доступных реплик снизилось с четырёх до одной и после запуска вернулось к четырём. Во время проверки запросы не прерывались. Это наблюдение относится к остановке агента. Отказ единственного физического хоста или диска PostgreSQL в эксперименте не проверялся.
+\reportelement{Приложение А. Workflow GitHub Actions}
+\noindent\texttt{.github/workflows/ci.yml}\par
+Задание test запускается при отправке изменений в main или lab-6 и при ручном запуске. Команда compileall проверяет синтаксис. Доступ к БД и Redis проверен отдельно через работающий сервис.
+\begin{singlespace}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines,breakanywhere]
+name: ci
+
+on:
+  push:
+    branches: [main, lab-6]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: solutions/assist-py
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install --no-cache-dir -r requirements.txt
+
+      - name: Syntax check
+        run: python -m compileall app
+
+\end{Verbatim}
+\clearpage
+\noindent\textbf{Сборка и публикация образа (продолжение)}
+\begin{Verbatim}[fontsize=\footnotesize,breaklines,breakanywhere]
+  build-and-push:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,format=short
+            type=raw,value=latest
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./solutions/assist-py
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+\end{Verbatim}
+\end{singlespace}
