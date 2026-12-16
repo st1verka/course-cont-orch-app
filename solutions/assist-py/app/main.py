@@ -60,11 +60,11 @@ notes: list[str] = []
 @app.get("/")
 async def root():
     return {
-        "message": f"👋 Привет, {OWNER}!",
+        "message": f"👋 Привет, {OWNER}! ЛР6 — обновление приложения через Kubernetes.",
         "service": "personal-assistant",
         "hostname": socket.gethostname(),
         "server_time": datetime.now(timezone.utc).isoformat(),
-        "version": "1.0",
+        "version": "1.1",
         "endpoints": ["/me", "/notes", "/weather/{city}", "/cache/stats", "/secret/{key}"],
     }
 
